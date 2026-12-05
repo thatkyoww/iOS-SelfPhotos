@@ -1,0 +1,127 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-ipa.yml"
+
+jobs:
+  build:
+    name: Build SelfPhotos (unsigned, for sideloading)
+    runs-on: macos-26
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode 26
+        run: |
+          ls /Applications | grep -i Xcode || true
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE_APP" ]; then
+            echo "Selecting $XCODE_APP"
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
+
+      - name: Apply custom icon (if custom/icon-1024.png exists)
+        run: |
+          if [ -f custom/icon-1024.png ]; then
+            ICONSET="ImmichApp/Resources/Assets.xcassets/AppIcon.appiconset"
+            mkdir -p "$ICONSET"
+            # size_pt scale -> pixels
+            gen() { sips -z "$3" "$3" custom/icon-1024.png --out "$ICONSET/$1" >/dev/null; }
+            gen icon-20@2x.png  x 40
+            gen icon-20@3x.png  x 60
+            gen icon-29@2x.png  x 58
+            gen icon-29@3x.png  x 87
+            gen icon-40@2x.png  x 80
+            gen icon-40@3x.png  x 120
+            gen icon-60@2x.png  x 120
+            gen icon-60@3x.png  x 180
+            gen icon-20.png     x 20
+            gen icon-29.png     x 29
+            gen icon-40.png     x 40
+            gen icon-76.png     x 76
+            gen icon-76@2x.png  x 152
+            gen icon-83.5@2x.png x 167
+            cp custom/icon-1024.png "$ICONSET/icon-1024.png"
+            cat > "$ICONSET/Contents.json" <<'JSON'
+          {
+            "images" : [
+              { "filename" : "icon-20@2x.png",   "idiom" : "iphone", "scale" : "2x", "size" : "20x20" },
+              { "filename" : "icon-20@3x.png",   "idiom" : "iphone", "scale" : "3x", "size" : "20x20" },
+              { "filename" : "icon-29@2x.png",   "idiom" : "iphone", "scale" : "2x", "size" : "29x29" },
+              { "filename" : "icon-29@3x.png",   "idiom" : "iphone", "scale" : "3x", "size" : "29x29" },
+              { "filename" : "icon-40@2x.png",   "idiom" : "iphone", "scale" : "2x", "size" : "40x40" },
+              { "filename" : "icon-40@3x.png",   "idiom" : "iphone", "scale" : "3x", "size" : "40x40" },
+              { "filename" : "icon-60@2x.png",   "idiom" : "iphone", "scale" : "2x", "size" : "60x60" },
+              { "filename" : "icon-60@3x.png",   "idiom" : "iphone", "scale" : "3x", "size" : "60x60" },
+              { "filename" : "icon-20.png",      "idiom" : "ipad",   "scale" : "1x", "size" : "20x20" },
+              { "filename" : "icon-20@2x.png",   "idiom" : "ipad",   "scale" : "2x", "size" : "20x20" },
+              { "filename" : "icon-29.png",      "idiom" : "ipad",   "scale" : "1x", "size" : "29x29" },
+              { "filename" : "icon-29@2x.png",   "idiom" : "ipad",   "scale" : "2x", "size" : "29x29" },
+              { "filename" : "icon-40.png",      "idiom" : "ipad",   "scale" : "1x", "size" : "40x40" },
+              { "filename" : "icon-40@2x.png",   "idiom" : "ipad",   "scale" : "2x", "size" : "40x40" },
+              { "filename" : "icon-76.png",      "idiom" : "ipad",   "scale" : "1x", "size" : "76x76" },
+              { "filename" : "icon-76@2x.png",   "idiom" : "ipad",   "scale" : "2x", "size" : "76x76" },
+              { "filename" : "icon-83.5@2x.png", "idiom" : "ipad",   "scale" : "2x", "size" : "83.5x83.5" },
+              { "filename" : "icon-1024.png",    "idiom" : "ios-marketing", "scale" : "1x", "size" : "1024x1024" }
+            ],
+            "info" : { "author" : "xcode", "version" : 1 }
+          }
+          JSON
+            echo "USE_CUSTOM_ICON=1" >> "$GITHUB_ENV"
+            echo "Custom icon applied."
+          else
+            echo "No custom icon; keeping the original SelfPhotos icon."
+          fi
+
+      - name: Build for iOS device (unsigned)
+        run: |
+          EXTRA_SETTINGS=""
+          if [ "${USE_CUSTOM_ICON:-}" = "1" ]; then
+            EXTRA_SETTINGS="ASSETCATALOG_COMPILER_APPICON_NAME=AppIcon"
+          fi
+          xcodebuild build \
+            -project ImmichApp.xcodeproj \
+            -scheme SelfPhotos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            $EXTRA_SETTINGS
+
+      - name: Apply custom display name (if custom/display-name.txt exists)
+        run: |
+          APP_PATH=$(ls -d "$RUNNER_TEMP"/DerivedData/Build/Products/Release-iphoneos/*.app | head -1)
+          echo "App: $APP_PATH"
+          if [ -f custom/display-name.txt ]; then
+            DISPLAY_NAME=$(head -1 custom/display-name.txt | tr -d '\r\n')
+            if [ -n "$DISPLAY_NAME" ]; then
+              /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $DISPLAY_NAME" "$APP_PATH/Info.plist" \
+                || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $DISPLAY_NAME" "$APP_PATH/Info.plist"
+              echo "Display name set to: $DISPLAY_NAME"
+            fi
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist" || true
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH=$(ls -d "$RUNNER_TEMP"/DerivedData/Build/Products/Release-iphoneos/*.app | head -1)
+          rm -rf Payload SelfPhotos-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry SelfPhotos-unsigned.ipa Payload
+          ls -lh SelfPhotos-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SelfPhotos-unsigned-ipa
+          path: SelfPhotos-unsigned.ipa
+          retention-days: 14
